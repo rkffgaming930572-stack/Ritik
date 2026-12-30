@@ -1,0 +1,6 @@
+{
+  "name": "Aperture",
+  "description": "Precision Android camera app with live CameraX viewfinder, photo and video capture, film looks, grids, horizon level, and gallery viewer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
