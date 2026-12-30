@@ -3,11 +3,16 @@ package com.example.camera
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.display.DisplayManager
 import android.media.CamcorderProfile
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.Size
 import android.view.Display
 import android.view.Surface
 import androidx.annotation.OptIn
@@ -17,6 +22,7 @@ import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
@@ -24,6 +30,7 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
@@ -114,6 +121,7 @@ class CameraEngine(private val context: Context) {
                             AspectRatioStrategy.FALLBACK_RULE_AUTO,
                         )
                     )
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                     .build()
 
                 val rotation = currentDisplayRotation()
@@ -141,6 +149,7 @@ class CameraEngine(private val context: Context) {
                     val capture = ImageCapture.Builder()
                         .setCaptureMode(capMode)
                         .setResolutionSelector(resolutionSelector)
+                        .setJpegQuality(98)
                         .setTargetRotation(rotation)
                         .setFlashMode(toImageCaptureFlashMode(flashMode))
                         .build()
@@ -164,8 +173,10 @@ class CameraEngine(private val context: Context) {
                         .setQualitySelector(qualitySelector)
                         .setExecutor(captureExecutor)
                         .build()
-                    val video = VideoCapture.withOutput(recorder)
-                    video.targetRotation = rotation
+                    val video = VideoCapture.Builder(recorder)
+                        .setDynamicRange(DynamicRange.SDR)
+                        .setTargetRotation(rotation)
+                        .build()
                     videoCapture = video
                     provider.bindToLifecycle(lifecycleOwner, selector, preview, video)
                 } else {
@@ -206,27 +217,99 @@ class CameraEngine(private val context: Context) {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun findSupportedVideoQualities(cameraInfo: CameraInfo): List<Quality> {
-        val cameraId = runCatching { Camera2CameraInfo.from(cameraInfo).cameraId }.getOrNull()
+        val c2Info = runCatching { Camera2CameraInfo.from(cameraInfo) }.getOrNull()
             ?: return emptyList()
+        val cameraId = c2Info.cameraId
+        val numericId = cameraId.toIntOrNull() ?: return emptyList()
+
+        // Ensure the camera sensor advertises at least one MediaRecorder output size.
+        val recorderSizes: Set<Size> = runCatching {
+            val map = c2Info.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            map?.getOutputSizes(MediaRecorder::class.java)?.toSet().orEmpty()
+        }.getOrDefault(emptySet())
+        if (recorderSizes.isEmpty()) return emptyList()
+
+        val codecInfos = runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
+        }.getOrDefault(emptyList())
+        if (codecInfos.isEmpty()) return emptyList()
+
         val candidates = listOf(
             CamcorderProfile.QUALITY_2160P to Quality.UHD,
             CamcorderProfile.QUALITY_1080P to Quality.FHD,
             CamcorderProfile.QUALITY_720P to Quality.HD,
             CamcorderProfile.QUALITY_480P to Quality.SD,
         )
+
         return candidates.mapNotNull { (profileId, quality) ->
             val supported = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val profiles = CamcorderProfile.getAll(cameraId, profileId)
-                    profiles?.videoProfiles?.any { it.width > 0 && it.height > 0 } == true
+                // Always check hasProfile first because getAll logs E/MediaProfiles when a profile is absent.
+                if (!CamcorderProfile.hasProfile(numericId, profileId)) {
+                    false
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val profiles = CamcorderProfile.getAll(cameraId, profileId) ?: return@runCatching false
+                    profiles.videoProfiles.any { vp ->
+                        val isSdr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            vp.bitDepth == 8
+                        } else {
+                            true
+                        }
+                        val validSize = vp.width > 0 && vp.height > 0 &&
+                            Size(vp.width, vp.height) in recorderSizes
+                        val validParams = vp.bitrate > 0 && vp.frameRate > 0 && isSdr
+                        validSize && validParams && hasMatchingVideoEncoder(
+                            codecInfos = codecInfos,
+                            mimeType = vp.mediaType,
+                            width = vp.width,
+                            height = vp.height,
+                            frameRate = vp.frameRate,
+                        )
+                    }
                 } else {
-                    val numericId = cameraId.toIntOrNull()
                     @Suppress("DEPRECATION")
-                    numericId != null && CamcorderProfile.hasProfile(numericId, profileId)
+                    val legacy = CamcorderProfile.get(numericId, profileId) ?: return@runCatching false
+                    val mimeType = legacyCodecToMime(legacy.videoCodec) ?: return@runCatching false
+                    val validSize = legacy.videoFrameWidth > 0 && legacy.videoFrameHeight > 0 &&
+                        Size(legacy.videoFrameWidth, legacy.videoFrameHeight) in recorderSizes
+                    val validParams = legacy.videoBitRate > 0 && legacy.videoFrameRate > 0
+                    validSize && validParams && hasMatchingVideoEncoder(
+                        codecInfos = codecInfos,
+                        mimeType = mimeType,
+                        width = legacy.videoFrameWidth,
+                        height = legacy.videoFrameHeight,
+                        frameRate = legacy.videoFrameRate,
+                    )
                 }
             }.getOrDefault(false)
             if (supported) quality else null
         }
+    }
+
+    private fun hasMatchingVideoEncoder(
+        codecInfos: List<android.media.MediaCodecInfo>,
+        mimeType: String,
+        width: Int,
+        height: Int,
+        frameRate: Int,
+    ): Boolean {
+        if (mimeType.isBlank()) return false
+        return codecInfos.any { info ->
+            val supportsMime = info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
+            if (!supportsMime) return@any false
+            runCatching {
+                val videoCaps = info.getCapabilitiesForType(mimeType).videoCapabilities ?: return@runCatching false
+                videoCaps.areSizeAndRateSupported(width, height, frameRate.toDouble())
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun legacyCodecToMime(codec: Int): String? = when (codec) {
+        MediaRecorder.VideoEncoder.H264 -> MediaFormat.MIMETYPE_VIDEO_AVC
+        MediaRecorder.VideoEncoder.HEVC -> MediaFormat.MIMETYPE_VIDEO_HEVC
+        MediaRecorder.VideoEncoder.VP8 -> MediaFormat.MIMETYPE_VIDEO_VP8
+        MediaRecorder.VideoEncoder.MPEG_4_SP -> MediaFormat.MIMETYPE_VIDEO_MPEG4
+        MediaRecorder.VideoEncoder.H263 -> MediaFormat.MIMETYPE_VIDEO_H263
+        else -> null
     }
 
     private fun toImageCaptureFlashMode(mode: FlashModeOption): Int = when (mode) {

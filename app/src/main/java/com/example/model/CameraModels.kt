@@ -130,6 +130,150 @@ enum class FilmLook(
     ),
 }
 
+enum class ColorAdjustParameter(val label: String) {
+    BRIGHTNESS("Bright"),
+    CONTRAST("Contrast"),
+    SATURATION("Sat"),
+    TEMPERATURE("Warmth"),
+    TINT("Tint"),
+}
+
+data class ColorAdjustments(
+    val brightness: Float = 0f,     // -1f .. +1f
+    val contrast: Float = 1f,       // 0.5f .. 1.8f
+    val saturation: Float = 1f,     // 0f .. 2f
+    val temperature: Float = 0f,    // -1f (cool) .. +1f (warm)
+    val tint: Float = 0f,           // -1f (green) .. +1f (magenta)
+) {
+    val isModified: Boolean
+        get() = kotlin.math.abs(brightness) > 0.01f ||
+            kotlin.math.abs(contrast - 1f) > 0.01f ||
+            kotlin.math.abs(saturation - 1f) > 0.01f ||
+            kotlin.math.abs(temperature) > 0.01f ||
+            kotlin.math.abs(tint) > 0.01f
+
+    fun valueFor(param: ColorAdjustParameter): Float = when (param) {
+        ColorAdjustParameter.BRIGHTNESS -> brightness
+        ColorAdjustParameter.CONTRAST -> contrast
+        ColorAdjustParameter.SATURATION -> saturation
+        ColorAdjustParameter.TEMPERATURE -> temperature
+        ColorAdjustParameter.TINT -> tint
+    }
+
+    fun rangeFor(param: ColorAdjustParameter): ClosedFloatingPointRange<Float> = when (param) {
+        ColorAdjustParameter.BRIGHTNESS -> -1f..1f
+        ColorAdjustParameter.CONTRAST -> 0.5f..1.8f
+        ColorAdjustParameter.SATURATION -> 0f..2f
+        ColorAdjustParameter.TEMPERATURE -> -1f..1f
+        ColorAdjustParameter.TINT -> -1f..1f
+    }
+
+    fun withValue(param: ColorAdjustParameter, value: Float): ColorAdjustments = when (param) {
+        ColorAdjustParameter.BRIGHTNESS -> copy(brightness = value.coerceIn(-1f, 1f))
+        ColorAdjustParameter.CONTRAST -> copy(contrast = value.coerceIn(0.5f, 1.8f))
+        ColorAdjustParameter.SATURATION -> copy(saturation = value.coerceIn(0f, 2f))
+        ColorAdjustParameter.TEMPERATURE -> copy(temperature = value.coerceIn(-1f, 1f))
+        ColorAdjustParameter.TINT -> copy(tint = value.coerceIn(-1f, 1f))
+    }
+
+    fun formattedValue(param: ColorAdjustParameter): String = when (param) {
+        ColorAdjustParameter.BRIGHTNESS -> {
+            val v = kotlin.math.round(brightness * 100f).toInt()
+            if (v > 0) "+$v" else v.toString()
+        }
+        ColorAdjustParameter.CONTRAST -> {
+            val v = kotlin.math.round((contrast - 1f) * 100f).toInt()
+            if (v > 0) "+$v" else v.toString()
+        }
+        ColorAdjustParameter.SATURATION -> {
+            val v = kotlin.math.round((saturation - 1f) * 100f).toInt()
+            if (v > 0) "+$v" else v.toString()
+        }
+        ColorAdjustParameter.TEMPERATURE -> {
+            val v = kotlin.math.round(temperature * 100f).toInt()
+            if (v > 0) "+$v" else v.toString()
+        }
+        ColorAdjustParameter.TINT -> {
+            val v = kotlin.math.round(tint * 100f).toInt()
+            if (v > 0) "+$v" else v.toString()
+        }
+    }
+
+    fun isParameterModified(param: ColorAdjustParameter): Boolean = when (param) {
+        ColorAdjustParameter.BRIGHTNESS -> kotlin.math.abs(brightness) > 0.01f
+        ColorAdjustParameter.CONTRAST -> kotlin.math.abs(contrast - 1f) > 0.01f
+        ColorAdjustParameter.SATURATION -> kotlin.math.abs(saturation - 1f) > 0.01f
+        ColorAdjustParameter.TEMPERATURE -> kotlin.math.abs(temperature) > 0.01f
+        ColorAdjustParameter.TINT -> kotlin.math.abs(tint) > 0.01f
+    }
+
+    companion object {
+        val DEFAULT = ColorAdjustments()
+    }
+}
+
+/**
+ * Multiplies the selected [FilmLook] matrix with real-time [ColorAdjustments] into a single
+ * 4x5 Android ColorMatrix array, or returns null if both are completely neutral.
+ */
+fun buildCombinedColorMatrix(
+    filmLook: FilmLook,
+    adjustments: ColorAdjustments,
+): FloatArray? {
+    val lookMatrix = filmLook.matrix
+    if (lookMatrix == null && !adjustments.isModified) return null
+
+    var result = android.graphics.ColorMatrix().apply {
+        if (lookMatrix != null) set(lookMatrix)
+    }
+
+    if (kotlin.math.abs(adjustments.saturation - 1f) > 0.01f) {
+        val sat = android.graphics.ColorMatrix().apply {
+            setSaturation(adjustments.saturation)
+        }
+        result.postConcat(sat)
+    }
+
+    if (kotlin.math.abs(adjustments.contrast - 1f) > 0.01f ||
+        kotlin.math.abs(adjustments.brightness) > 0.01f
+    ) {
+        val c = adjustments.contrast
+        val offset = (-0.5f * c + 0.5f) * 255f + adjustments.brightness * 60f
+        val cb = android.graphics.ColorMatrix(
+            floatArrayOf(
+                c, 0f, 0f, 0f, offset,
+                0f, c, 0f, 0f, offset,
+                0f, 0f, c, 0f, offset,
+                0f, 0f, 0f, 1f, 0f,
+            )
+        )
+        result.postConcat(cb)
+    }
+
+    if (kotlin.math.abs(adjustments.temperature) > 0.01f ||
+        kotlin.math.abs(adjustments.tint) > 0.01f
+    ) {
+        val warm = adjustments.temperature
+        val tint = adjustments.tint
+        val rScale = (1f + warm * 0.22f + tint * 0.12f).coerceIn(0.6f, 1.5f)
+        val gScale = (1f - tint * 0.16f).coerceIn(0.6f, 1.5f)
+        val bScale = (1f - warm * 0.24f + tint * 0.12f).coerceIn(0.6f, 1.5f)
+        val rBias = warm * 14f
+        val bBias = -warm * 14f
+        val wb = android.graphics.ColorMatrix(
+            floatArrayOf(
+                rScale, 0f, 0f, 0f, rBias,
+                0f, gScale, 0f, 0f, 0f,
+                0f, 0f, bScale, 0f, bBias,
+                0f, 0f, 0f, 1f, 0f,
+            )
+        )
+        result.postConcat(wb)
+    }
+
+    return result.array
+}
+
 data class CapturedMediaItem(
     val id: Long,
     val uri: Uri,
@@ -196,7 +340,11 @@ data class CameraUiState(
     val flashMode: FlashModeOption = FlashModeOption.OFF,
     val timerOption: TimerOption = TimerOption.OFF,
     val filmLook: FilmLook = FilmLook.ORIGINAL,
+    val colorAdjustments: ColorAdjustments = ColorAdjustments.DEFAULT,
+    val selectedColorParam: ColorAdjustParameter = ColorAdjustParameter.SATURATION,
     val showFilterStrip: Boolean = false,
+    val showColorPanel: Boolean = false,
+    val previewOriginalColor: Boolean = false,
     val showSettingsSheet: Boolean = false,
     val settings: CameraSettings = CameraSettings(),
     val capabilities: CameraCapabilities = CameraCapabilities(),

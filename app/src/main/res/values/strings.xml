@@ -31,6 +31,9 @@
     <string name="action_flash">Flash mode</string>
     <string name="action_timer">Self timer</string>
     <string name="action_filters">Film looks</string>
+    <string name="action_color_adjust">Color adjustment</string>
+    <string name="action_reset_color">Reset color</string>
+    <string name="action_compare_original">Compare original</string>
     <string name="action_aspect">Aspect ratio</string>
     <string name="delete_dialog_title">Delete capture?</string>
     <string name="delete_dialog_body">This removes the item permanently from your device.</string>

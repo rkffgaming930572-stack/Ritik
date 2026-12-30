@@ -172,19 +172,21 @@ class MediaRepository(private val context: Context) {
         mirrorHorizontal: Boolean,
         aspectRatio: AspectRatioOption,
         filmLook: FilmLook,
+        colorAdjustments: com.example.model.ColorAdjustments = com.example.model.ColorAdjustments.DEFAULT,
     ): Uri? = withContext(Dispatchers.IO) {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val filename = "IMG_$timestamp.jpg"
+        val combinedMatrix = com.example.model.buildCombinedColorMatrix(filmLook, colorAdjustments)
 
-        val needsTransform = rotationDegrees != 0 ||
-            mirrorHorizontal ||
+        val exifRotation = readExifRotation(jpegBytes)
+        val needsPixelTransform = mirrorHorizontal ||
             aspectRatio == AspectRatioOption.RATIO_1_1 ||
-            filmLook.matrix != null
+            combinedMatrix != null ||
+            (rotationDegrees != 0 && exifRotation == 0)
 
-        val outputBytes = if (!needsTransform) {
+        val outputBytes = if (!needsPixelTransform) {
             jpegBytes
         } else {
-            val exifRotation = readExifRotation(jpegBytes)
             val totalRotation = if (exifRotation != 0) exifRotation else rotationDegrees
             val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
                 ?: return@withContext null
@@ -210,15 +212,15 @@ class MediaRepository(private val context: Context) {
                 oriented
             }
 
-            val finalBitmap = if (filmLook.matrix != null) {
+            val finalBitmap = if (combinedMatrix != null) {
                 val filtered = Bitmap.createBitmap(
                     cropped.width,
                     cropped.height,
                     Bitmap.Config.ARGB_8888,
                 )
                 val canvas = Canvas(filtered)
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    colorFilter = ColorMatrixColorFilter(ColorMatrix(filmLook.matrix))
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    colorFilter = ColorMatrixColorFilter(ColorMatrix(combinedMatrix))
                 }
                 canvas.drawBitmap(cropped, 0f, 0f, paint)
                 cropped.recycle()
@@ -228,7 +230,7 @@ class MediaRepository(private val context: Context) {
             }
 
             val stream = java.io.ByteArrayOutputStream()
-            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 94, stream)
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 98, stream)
             finalBitmap.recycle()
             stream.toByteArray()
         }

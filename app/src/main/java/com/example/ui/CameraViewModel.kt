@@ -150,11 +150,55 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleFilterStrip() {
-        _uiState.update { it.copy(showFilterStrip = !it.showFilterStrip) }
+        _uiState.update {
+            val next = !it.showFilterStrip
+            it.copy(
+                showFilterStrip = next,
+                showColorPanel = if (next) false else it.showColorPanel,
+                previewOriginalColor = if (!next) false else it.previewOriginalColor,
+            )
+        }
+    }
+
+    fun toggleColorPanel() {
+        _uiState.update {
+            val next = !it.showColorPanel
+            it.copy(
+                showColorPanel = next,
+                showFilterStrip = if (next) false else it.showFilterStrip,
+                previewOriginalColor = if (!next) false else it.previewOriginalColor,
+            )
+        }
+    }
+
+    fun selectColorParameter(param: com.example.model.ColorAdjustParameter) {
+        _uiState.update { it.copy(selectedColorParam = param, previewOriginalColor = false) }
+    }
+
+    fun updateColorAdjustment(param: com.example.model.ColorAdjustParameter, value: Float) {
+        _uiState.update {
+            it.copy(
+                colorAdjustments = it.colorAdjustments.withValue(param, value),
+                previewOriginalColor = false,
+            )
+        }
+    }
+
+    fun toggleCompareOriginalColor() {
+        _uiState.update { it.copy(previewOriginalColor = !it.previewOriginalColor) }
+    }
+
+    fun resetColorAdjustments() {
+        _uiState.update {
+            it.copy(
+                colorAdjustments = com.example.model.ColorAdjustments.DEFAULT,
+                previewOriginalColor = false,
+            )
+        }
     }
 
     fun selectFilmLook(look: FilmLook) {
-        _uiState.update { it.copy(filmLook = look) }
+        _uiState.update { it.copy(filmLook = look, previewOriginalColor = false) }
     }
 
     fun setSettingsSheetVisible(visible: Boolean) {
@@ -301,6 +345,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         mirrorHorizontal = snapshot.isFrontCamera && snapshot.settings.mirrorFrontCamera,
                         aspectRatio = snapshot.settings.aspectRatio,
                         filmLook = snapshot.filmLook,
+                        colorAdjustments = snapshot.colorAdjustments,
                     )
                     _uiState.update { it.copy(isCapturingPhoto = false) }
                     if (savedUri != null) {

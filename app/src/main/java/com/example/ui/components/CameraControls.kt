@@ -42,11 +42,13 @@ import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.Highlight
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -91,7 +93,9 @@ fun CameraTopBar(
     timerOption: TimerOption,
     aspectRatio: AspectRatioOption,
     showFilterStrip: Boolean,
+    showColorPanel: Boolean,
     activeFilmLook: FilmLook,
+    isColorModified: Boolean,
     isRecordingVideo: Boolean,
     isVideoPaused: Boolean,
     recordingDurationMs: Long,
@@ -99,6 +103,7 @@ fun CameraTopBar(
     onTimerClick: () -> Unit,
     onAspectClick: () -> Unit,
     onFilterClick: () -> Unit,
+    onColorAdjustClick: () -> Unit,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -241,6 +246,26 @@ fun CameraTopBar(
                             },
                             contentDescription = stringResource(R.string.action_filters),
                             tint = if (showFilterStrip || activeFilmLook != FilmLook.ORIGINAL) {
+                                TungstenAmber
+                            } else {
+                                Alabaster
+                            },
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onColorAdjustClick,
+                        modifier = Modifier.testTag("color_adjust_toggle_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (showColorPanel || isColorModified) {
+                                Icons.Rounded.Tune
+                            } else {
+                                Icons.Outlined.Tune
+                            },
+                            contentDescription = stringResource(R.string.action_color_adjust),
+                            tint = if (showColorPanel || isColorModified) {
                                 TungstenAmber
                             } else {
                                 Alabaster

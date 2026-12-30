@@ -63,12 +63,15 @@ import com.example.model.CameraCapabilities
 import com.example.model.CameraMode
 import com.example.model.CameraUiState
 import com.example.model.CapturePriority
+import com.example.model.ColorAdjustParameter
 import com.example.model.FilmLook
 import com.example.model.GridMode
 import com.example.model.VideoResolution
+import com.example.model.buildCombinedColorMatrix
 import com.example.ui.components.CameraSettingsSheet
 import com.example.ui.components.CameraTopBar
 import com.example.ui.components.CaptureBottomBar
+import com.example.ui.components.ColorAdjustPanel
 import com.example.ui.components.CompositionGridOverlay
 import com.example.ui.components.CountdownOverlay
 import com.example.ui.components.FilmLookStrip
@@ -98,6 +101,11 @@ fun CameraScreen(
     onTimerClick: () -> Unit,
     onAspectClick: () -> Unit,
     onToggleFilterStrip: () -> Unit,
+    onToggleColorPanel: () -> Unit,
+    onSelectColorParam: (ColorAdjustParameter) -> Unit,
+    onColorValueChange: (ColorAdjustParameter, Float) -> Unit,
+    onToggleCompareOriginal: () -> Unit,
+    onResetColorAdjustments: () -> Unit,
     onSelectFilmLook: (FilmLook) -> Unit,
     onSetSettingsVisible: (Boolean) -> Unit,
     onZoomChange: (Float) -> Unit,
@@ -164,10 +172,19 @@ fun CameraScreen(
         )
     }
 
-    // Apply live RenderEffect color matrix on API 31+ for real-time film look preview
-    LaunchedEffect(uiState.filmLook, previewView) {
+    // Apply combined real-time film look + manual color adjustments on API 31+
+    LaunchedEffect(
+        uiState.filmLook,
+        uiState.colorAdjustments,
+        uiState.previewOriginalColor,
+        previewView,
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val matrix = uiState.filmLook.matrix
+            val matrix = if (uiState.previewOriginalColor) {
+                null
+            } else {
+                buildCombinedColorMatrix(uiState.filmLook, uiState.colorAdjustments)
+            }
             previewView.setRenderEffect(
                 if (matrix != null) {
                     RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(ColorMatrix(matrix)))
@@ -215,7 +232,9 @@ fun CameraScreen(
                         timerOption = uiState.timerOption,
                         aspectRatio = uiState.settings.aspectRatio,
                         showFilterStrip = uiState.showFilterStrip,
+                        showColorPanel = uiState.showColorPanel,
                         activeFilmLook = uiState.filmLook,
+                        isColorModified = uiState.colorAdjustments.isModified,
                         isRecordingVideo = uiState.isRecordingVideo,
                         isVideoPaused = uiState.isVideoPaused,
                         recordingDurationMs = uiState.recordingDurationMs,
@@ -235,6 +254,10 @@ fun CameraScreen(
                             performHaptic(false)
                             onToggleFilterStrip()
                         },
+                        onColorAdjustClick = {
+                            performHaptic(false)
+                            onToggleColorPanel()
+                        },
                         onSettingsClick = {
                             performHaptic(false)
                             onSetSettingsVisible(true)
@@ -253,6 +276,25 @@ fun CameraScreen(
                             onSelectLook = {
                                 performHaptic(false)
                                 onSelectFilmLook(it)
+                            },
+                        )
+                        ColorAdjustPanel(
+                            visible = uiState.showColorPanel,
+                            adjustments = uiState.colorAdjustments,
+                            selectedParam = uiState.selectedColorParam,
+                            previewOriginal = uiState.previewOriginalColor,
+                            onSelectParam = {
+                                performHaptic(false)
+                                onSelectColorParam(it)
+                            },
+                            onValueChange = onColorValueChange,
+                            onToggleCompare = {
+                                performHaptic(false)
+                                onToggleCompareOriginal()
+                            },
+                            onResetAll = {
+                                performHaptic(false)
+                                onResetColorAdjustments()
                             },
                         )
                         StatusToastPill(message = uiState.statusMessage)
@@ -358,7 +400,9 @@ fun CameraScreen(
                         timerOption = uiState.timerOption,
                         aspectRatio = uiState.settings.aspectRatio,
                         showFilterStrip = uiState.showFilterStrip,
+                        showColorPanel = uiState.showColorPanel,
                         activeFilmLook = uiState.filmLook,
+                        isColorModified = uiState.colorAdjustments.isModified,
                         isRecordingVideo = uiState.isRecordingVideo,
                         isVideoPaused = uiState.isVideoPaused,
                         recordingDurationMs = uiState.recordingDurationMs,
@@ -377,6 +421,10 @@ fun CameraScreen(
                         onFilterClick = {
                             performHaptic(false)
                             onToggleFilterStrip()
+                        },
+                        onColorAdjustClick = {
+                            performHaptic(false)
+                            onToggleColorPanel()
                         },
                         onSettingsClick = {
                             performHaptic(false)
@@ -412,6 +460,25 @@ fun CameraScreen(
                             onSelectLook = {
                                 performHaptic(false)
                                 onSelectFilmLook(it)
+                            },
+                        )
+                        ColorAdjustPanel(
+                            visible = uiState.showColorPanel,
+                            adjustments = uiState.colorAdjustments,
+                            selectedParam = uiState.selectedColorParam,
+                            previewOriginal = uiState.previewOriginalColor,
+                            onSelectParam = {
+                                performHaptic(false)
+                                onSelectColorParam(it)
+                            },
+                            onValueChange = onColorValueChange,
+                            onToggleCompare = {
+                                performHaptic(false)
+                                onToggleCompareOriginal()
+                            },
+                            onResetAll = {
+                                performHaptic(false)
+                                onResetColorAdjustments()
                             },
                         )
                     }
@@ -553,13 +620,40 @@ private fun ViewfinderFrame(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Graceful tint fallback on Android 7-11 where View RenderEffect isn't available
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && uiState.filmLook.tintOverlay != Color.Transparent) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(uiState.filmLook.tintOverlay),
-                    )
+                // Graceful tint + brightness fallback on Android 7-11 where View RenderEffect isn't available
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && !uiState.previewOriginalColor) {
+                    if (uiState.filmLook.tintOverlay != Color.Transparent) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(uiState.filmLook.tintOverlay),
+                        )
+                    }
+                    val adj = uiState.colorAdjustments
+                    if (kotlin.math.abs(adj.temperature) > 0.05f) {
+                        val color = if (adj.temperature > 0f) Color(0xFFFFB84D) else Color(0xFF4BA3E3)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(color.copy(alpha = kotlin.math.abs(adj.temperature) * 0.2f)),
+                        )
+                    }
+                    if (kotlin.math.abs(adj.tint) > 0.05f) {
+                        val color = if (adj.tint > 0f) Color(0xFFE879F9) else Color(0xFF34D399)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(color.copy(alpha = kotlin.math.abs(adj.tint) * 0.16f)),
+                        )
+                    }
+                    if (kotlin.math.abs(adj.brightness) > 0.05f) {
+                        val color = if (adj.brightness > 0f) Color.White else Color.Black
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(color.copy(alpha = kotlin.math.abs(adj.brightness) * 0.35f)),
+                        )
+                    }
                 }
 
                 CompositionGridOverlay(gridMode = uiState.settings.gridMode)
@@ -589,9 +683,10 @@ private fun ViewfinderFrame(
             }
         }
 
-        // Subtle active filter badge when a non-original look is selected and strip is collapsed
+        // Subtle active look/color badge when drawers are collapsed
+        val hasCustomGrade = uiState.filmLook != FilmLook.ORIGINAL || uiState.colorAdjustments.isModified
         AnimatedVisibility(
-            visible = !uiState.showFilterStrip && uiState.filmLook != FilmLook.ORIGINAL && !uiState.isRecordingVideo,
+            visible = !uiState.showFilterStrip && !uiState.showColorPanel && hasCustomGrade && !uiState.isRecordingVideo,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -599,12 +694,17 @@ private fun ViewfinderFrame(
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(top = 68.dp, end = 16.dp),
         ) {
+            val badgeText = buildList {
+                if (uiState.filmLook != FilmLook.ORIGINAL) add(uiState.filmLook.displayName.uppercase())
+                if (uiState.colorAdjustments.isModified) add("TUNED")
+            }.joinToString(" • ")
+
             Surface(
                 color = Color.Black.copy(alpha = 0.55f),
                 shape = RoundedCornerShape(12.dp),
             ) {
                 Text(
-                    text = uiState.filmLook.displayName.uppercase(),
+                    text = badgeText,
                     style = MaterialTheme.typography.labelSmall,
                     color = TungstenAmber,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
